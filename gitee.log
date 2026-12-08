@@ -1,0 +1,13 @@
+→ 已读到 GITEE_TOKEN（32 个字符）
+→ 校验令牌
+  Gitee 账号：yin-cheng-lu
+→ 使用指定仓库 yin-cheng-lu/StudyHub
+  已存在：yin-cheng-lu/StudyHub（私有=False）
+  仓库：yin-cheng-lu/StudyHub
+→ 推分支 main（源：refs/remotes/origin/main）和标签
+→ 处理 Gitee 发行版 v103（手动指定 GITEE_RELEASE_TAG）
+  已创建发行版 #1422126
+  上传 app-arm64-v8a-release.apk（21.3 MB）
+    完成，用时 1305 秒
+    -> https://gitee.com/yin-cheng-lu/StudyHub/releases/download/v103/app-arm64-v8a-release.apk
+  上传 app-armeabi-v7a-release.apk（21.3 MB）
