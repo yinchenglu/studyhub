@@ -136,6 +136,13 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
   /// 沉浸式全屏（v1.7.0 新增）：true 时收掉系统状态栏和导航栏。
   bool _fullscreen = false;
 
+  // v2.4.1：全屏按钮改三态循环 —— 默认 / 全屏 / 竖屏。
+  // 0=默认（跟随手机方向、带系统栏） 1=全屏（沉浸、跟随方向） 2=竖屏（锁竖屏）
+  int _screenMode = 0;
+
+  // v2.4.1：播放列表改成可变，支持在列表里跳到其他文件夹重新组列表。
+  late List<MediaItem> _playlist;
+
   // ---- 双指缩放（v1.7.0 新增）----
   //
   // 为什么用 `Listener` 而不是给外层 GestureDetector 加 `onScaleUpdate`：
@@ -173,12 +180,13 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
   /// 系统会反复重建 Activity，画面会闪。
   bool _autoLandscape = false;
 
-  MediaItem get _current => widget.playlist[_index];
+  MediaItem get _current => _playlist[_index];
 
   @override
   void initState() {
     super.initState();
     _index = widget.initialIndex;
+    _playlist = List<MediaItem>.of(widget.playlist);
     _player = Player();
     _controller = VideoController(_player);
     // v2.3.5：进播放页就进沉浸式 —— 状态栏（时间/电量那条）不再压在画面上方。
@@ -388,11 +396,11 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
 
   void _next() {
     // v1.7.0：随机模式下「下一集」也走随机；全目录循环模式到末尾绕回开头
-    if (_playMode == PlayMode.shuffle && widget.playlist.length > 1) {
+    if (_playMode == PlayMode.shuffle && _playlist.length > 1) {
       _open(_randomOther());
       return;
     }
-    if (_index < widget.playlist.length - 1) {
+    if (_index < _playlist.length - 1) {
       _open(_index + 1);
     } else if (_playMode == PlayMode.repeatAll) {
       _open(0);
@@ -406,7 +414,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
   /// 特意排除当前集：随机到同一集在用户看来就是「按了没反应」，
   /// 会以为随机坏了。
   int _randomOther() {
-    final n = widget.playlist.length;
+    final n = _playlist.length;
     if (n <= 1) return _index;
     final rnd = math.Random();
     var i = _index;
@@ -428,7 +436,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
       return;
     }
     if (_playMode == PlayMode.shuffle) {
-      if (widget.playlist.length <= 1) {
+      if (_playlist.length <= 1) {
         _player.seek(Duration.zero);
         _player.play();
       } else {
@@ -437,107 +445,89 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
       return;
     }
     if (_playMode == PlayMode.repeatAll) {
-      _open((_index + 1) % widget.playlist.length);
+      _open((_index + 1) % _playlist.length);
       return;
     }
     // 默认顺序播放：放完最后一个是真停，并说明一下，免得以为卡住了
-    if (_index < widget.playlist.length - 1) {
+    if (_index < _playlist.length - 1) {
       _open(_index + 1);
     } else {
       _toast('已经是最后一个了');
     }
   }
 
-  /// 播放模式菜单（v1.7.0）。写法与倍速菜单保持一致。
-  ///
-  /// ★ v1.8.0 修「横屏时最后一项『全目录循环播放』被遮住看不见」：
-  ///   根因不在我们这段代码，而在 `showModalBottomSheet` 的默认布局 ——
-  ///   `isScrollControlled` 为 false 时，底部弹窗的**高度上限是屏幕高度的 9/16**
-  ///   （`_ModalBottomSheetLayout` 里的 `maxHeight * 9.0 / 16.0`）。
-  ///   竖屏 800dp 高时上限 450dp，装得下；横屏只剩约 360dp 高，
-  ///   上限掉到 202dp，而「标题 + 4 个 ListTile」差不多 276dp ——
-  ///   于是第 4 项直接被裁掉，而且因为原来是 `Column` 不是滚动列表，
-  ///   连「滚一下」的机会都没有。
-  ///
-  ///   修法两条一起上：
-  ///     1. `isScrollControlled: true` —— 解除 9/16 上限，弹窗可以用满屏高；
-  ///     2. 内容换成 `SingleChildScrollView` —— 万一屏幕再矮（分屏、小屏横屏）
-  ///        也能滚，不至于又白改一遍。
-  ///   顺带把每项压紧一点（dense + visualDensity），横屏里更好点。
-  Future<void> _showPlayModeSheet() async {
+  /// 播放模式菜单（v2.4.1 改造）：底部大面板 → 当前位置白色小菜单。
+  Future<void> _showPlayModeSheetAt(Offset at) async {
     _hideTimer?.cancel();
-    final picked = await showModalBottomSheet<PlayMode>(
-      context: context,
-      backgroundColor: const Color(0xFF1C1C1E),
-      isScrollControlled: true,
-      showDragHandle: true,
-      builder: (ctx) => SafeArea(
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Padding(
-                padding: EdgeInsets.only(bottom: 6),
-                child: Text('播放模式',
+    final ctx = context;
+    final overlayBox = Overlay.of(ctx).context.findRenderObject() as RenderBox;
+    final rel = RelativeRect.fromRect(
+      Rect.fromCircle(center: at, radius: 1),
+      Offset.zero & overlayBox.size,
+    );
+    final picked = await showMenu<PlayMode>(
+      context: ctx,
+      position: rel,
+      color: Colors.white,
+      elevation: 8,
+      surfaceTintColor: Colors.white,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+      items: [
+        for (final m in PlayMode.values)
+          PopupMenuItem<PlayMode>(
+            value: m,
+            height: 40,
+            child: Row(
+              children: [
+                Icon(playModeIcon(m),
+                    size: 18,
+                    color: m == _playMode ? Theme.of(ctx).colorScheme.primary : Colors.black54),
+                const SizedBox(width: 10),
+                Text(playModeName(m),
                     style: TextStyle(
-                        color: Colors.white, fontSize: 15, fontWeight: FontWeight.w600)),
-              ),
-              for (final m in PlayMode.values)
-                ListTile(
-                  dense: true,
-                  visualDensity: const VisualDensity(vertical: -2),
-                  leading: Icon(playModeIcon(m),
-                      color: m == _playMode ? Colors.lightBlueAccent : Colors.white70),
-                  title: Text(playModeName(m),
-                      style: TextStyle(
-                          fontSize: 14,
-                          color: m == _playMode ? Colors.lightBlueAccent : Colors.white)),
-                  trailing: m == _playMode
-                      ? const Icon(Icons.check, color: Colors.lightBlueAccent, size: 20)
-                      : null,
-                  onTap: () => Navigator.of(ctx).pop(m),
-                ),
-              const SizedBox(height: 8),
-            ],
+                        fontSize: 14,
+                        color: m == _playMode
+                            ? Theme.of(ctx).colorScheme.primary
+                            : Colors.black87)),
+                if (m == _playMode) ...[
+                  const SizedBox(width: 8),
+                  const Icon(Icons.check, size: 16, color: Colors.black54),
+                ],
+              ],
+            ),
           ),
-        ),
-      ),
+      ],
     );
     if (!mounted) return;
-    if (picked != null) {
-      // v1.8.0 按用户要求：**去掉切换后的提示**。
-      // 模式图标就在底栏上亮着（非默认顺序时是浅蓝），弹窗里也打了勾，
-      // 再来一条 SnackBar 纯属噪音，还会挡住画面。
-      setState(() => _playMode = picked);
-    }
+    if (picked != null) setState(() => _playMode = picked);
     _scheduleHide();
   }
 
-  /// 全屏（v1.7.0 新增）：切沉浸式，把系统状态栏和导航栏收掉。
-  ///
-  /// 播放页本来就是整屏黑底，所以「全屏」真正能看到的差别就是把系统栏收掉。
-  /// 退出页面时会还原成 edgeToEdge（见 dispose），不会把整个 App 带成沉浸式。
-  ///
-  /// v1.8.0 按用户要求：**点全屏的瞬间就把控制栏一起收掉** ——
-  /// 原来点完全屏，控制栏还悬在那儿等 3.5 秒才自己消失，
-  /// 正好挡住刚铺满的画面。想再叫出来点一下屏幕就行。
+  // v2.4.1（用户：「全屏按钮点击后在默认、全屏、竖屏之间切换」）：
+  // 三个态都隐藏系统栏（保持「一放视频就没状态栏」），区别只在方向：
+  //   0 默认 = 跟随手机方向
+  //   1 全屏 = 锁横屏
+  //   2 竖屏 = 锁竖屏
+  // 每次点击 mode = (mode+1) % 3，图标和提示都跟着变。
   void _toggleFullscreen() {
-    final next = !_fullscreen;
+    _screenMode = (_screenMode + 1) % 3;
     setState(() {
-      _fullscreen = next;
-      if (next) _uiVisible = false;
+      _fullscreen = true; // 三态都沉浸，状态栏始终隐藏
+      _uiVisible = false; // 点完先收控制栏，点画面再呼出
     });
-    SystemChrome.setEnabledSystemUIMode(
-      next ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge,
-    );
-    // 进全屏就把定时器掐掉（否则 3.5 秒后又白白 setState 一次）；
-    // 退全屏才重新计时，让控制栏正常待一会儿。
-    if (next) {
-      _hideTimer?.cancel();
-    } else {
-      _uiVisible = true;
-      _scheduleHide();
+    SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+    _hideTimer?.cancel();
+    switch (_screenMode) {
+      case 1:
+        ScreenOrientation.lockLandscape();
+        break;
+      case 2:
+        SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
+        break;
+      default:
+        ScreenOrientation.followDevice();
     }
+    _toast(['默认（跟随方向）', '全屏（横屏）', '竖屏'][_screenMode]);
   }
 
   // ------------------------------------------------------------ 双指缩放
@@ -800,64 +790,91 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
     }
   }
 
-  Future<void> _showSpeedSheet() async {
+  /// v2.4.1：倍速面板 → 当前位置白色小菜单。
+  Future<void> _showSpeedSheetAt(Offset at) async {
+    _hideTimer?.cancel();
+    final ctx = context;
     final speeds = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0];
-    final r = await showModalBottomSheet<double>(
-      context: context,
-      showDragHandle: true,
-      builder: (_) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Padding(padding: EdgeInsets.only(bottom: 6), child: Text('播放速度', style: TextStyle(fontWeight: FontWeight.w600))),
-            Flexible(
-              child: ListView(
-                shrinkWrap: true,
-                children: speeds
-                    .map((s) => ListTile(
-                          dense: true,
-                          title: Text('${s.toStringAsFixed(s == s.roundToDouble() ? 1 : 2)}×'),
-                          trailing: _rate == s ? const Icon(Icons.check) : null,
-                          onTap: () => Navigator.pop(context, s),
-                        ))
-                    .toList(),
-              ),
-            ),
-          ],
-        ),
-      ),
+    final overlayBox = Overlay.of(ctx).context.findRenderObject() as RenderBox;
+    final rel = RelativeRect.fromRect(
+      Rect.fromCircle(center: at, radius: 1),
+      Offset.zero & overlayBox.size,
     );
-    if (r != null) {
-      await _player.setRate(r);
-      await SettingsStore.instance.setPlaybackSpeed(r);
-      // 关闭倍速面板后播放器可能已经被销毁（比如直接返回了）
-      if (!mounted) return;
-      setState(() => _rate = r);
+    final r = await showMenu<double>(
+      context: ctx,
+      position: rel,
+      color: Colors.white,
+      elevation: 8,
+      surfaceTintColor: Colors.white,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+      items: [
+        for (final sp in speeds)
+          PopupMenuItem<double>(
+            value: sp,
+            height: 40,
+            child: Row(
+              children: [
+                Text('${sp.toStringAsFixed(sp == sp.roundToDouble() ? 1 : 2)}×',
+                    style: TextStyle(
+                        fontSize: 14,
+                        color: sp == _rate
+                            ? Theme.of(ctx).colorScheme.primary
+                            : Colors.black87)),
+                if (sp == _rate) ...[
+                  const Spacer(),
+                  const Icon(Icons.check, size: 16, color: Colors.black54),
+                ],
+              ],
+            ),
+          ),
+      ],
+    );
+    if (r == null || !mounted) {
+      _scheduleHide();
+      return;
     }
+    await _player.setRate(r);
+    await SettingsStore.instance.setPlaybackSpeed(r);
+    if (!mounted) return;
+    setState(() => _rate = r);
+    _scheduleHide();
   }
 
-  void _showEpisodeSheet() {
+  /// v2.4.1 重写播放列表面板（用户）：
+  ///   1. 「播放列表的弹出界面放到右边一半的屏幕，占满，方便查看」；
+  ///   2. 「列表里面增加返回上级目录的按钮 —— 在列表里可以跳转到其他文件夹，播放其他文件夹的视频」。
+  ///
+  /// 所以面板不再只是「当前播放列表」，而是一个**目录浏览器**：
+  ///   顶部有「返回上级」按钮 + 当前目录名；
+  ///   子目录点进去继续浏览，视频点一下就把那个目录的所有视频
+  ///   重组成新的播放列表，从点中的那条开始播。
+  Future<void> _showEpisodeSheet() async {
     final client = ref.read(davClientProvider);
+    if (client == null) return;
+    _hideTimer?.cancel();
 
-    // v1.9.0+30：给「选集」列表也配视频封面（用户要求「所有的视频」都有）。
-    //
-    // 这里为什么用 ValueNotifier + ValueListenableBuilder，而不是
-    // 更顺手的 StatefulBuilder：抽帧是**异步**的，回来的时候用户很可能
-    // 已经把面板关掉了。`StatefulBuilder` 的 setState 在 widget 卸载之后
-    // 会直接抛「setState() called after dispose()」，而 ValueNotifier
-    // 在没人监听时只是安静地改个值，什么都不发生。
+    // 当前浏览目录：初始为正在播放视频的父目录。
+    final dir = ValueNotifier<String>(parentOf(_current.path));
     final tick = ValueNotifier<int>(0);
-    // 已经为哪几集派过抽帧请求 —— 面板每重建一次 itemBuilder 都会重跑，
-    // 没有这个集合就会重复挂 then 回调，一张封面回来触发好几次重画。
+    final loading = ValueNotifier<bool>(false);
     final asked = <String>{};
 
-    Widget? leadingFor(MediaItem it, int i) {
-      final icon = Icon(i == _index ? Icons.play_arrow : Icons.movie_outlined, size: 20);
+    Future<List<DavEntry>> loadEntries(String rel) async {
+      try {
+        return await client.list(rel, depth: 1);
+      } catch (_) {
+        return const <DavEntry>[];
+      }
+    }
+
+    Widget leadingFor(DavEntry e) {
+      final icon = Icon(e.isDir ? Icons.folder_outlined : Icons.movie_outlined, size: 20);
+      if (e.isDir) return icon;
       final cache = VideoThumbCache.instance;
-      final f = cache.peek(it.path);
+      final f = cache.peek(e.path);
       if (f == null) {
-        if (client != null && !cache.isFailed(it.path) && asked.add(it.path)) {
-          cache.get(it.path, client.urlFor(it.path), client.headers).then((got) {
+        if (!cache.isFailed(e.path) && asked.add(e.path)) {
+          cache.get(e.path, client.urlFor(e.path), client.headers).then((got) {
             if (got != null) tick.value = tick.value + 1;
           });
         }
@@ -873,32 +890,142 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
       );
     }
 
-    showModalBottomSheet(
+    await showGeneralDialog<void>(
       context: context,
-      showDragHandle: true,
-      builder: (_) => ValueListenableBuilder<int>(
-        valueListenable: tick,
-        builder: (_, __, ___) => SafeArea(
-          child: ListView.builder(
-            shrinkWrap: true,
-            itemCount: widget.playlist.length,
-            itemBuilder: (context, i) => ListTile(
-              dense: true,
-              leading: leadingFor(widget.playlist[i], i),
-              title: Text(widget.playlist[i].name,
-                  maxLines: 1, overflow: TextOverflow.ellipsis),
-              subtitle: Text(parentOf(widget.playlist[i].path).replaceFirst('media/', ''),
-                  style: const TextStyle(fontSize: 11.5)),
-              selected: i == _index,
-              onTap: () {
-                Navigator.pop(context);
-                _open(i);
-              },
+      barrierDismissible: true,
+      barrierLabel: '播放列表',
+      barrierColor: Colors.black54,
+      transitionDuration: const Duration(milliseconds: 180),
+      pageBuilder: (ctx, anim, secAnim) {
+        final sw = MediaQuery.of(ctx).size.width;
+        return Align(
+          alignment: Alignment.centerRight,
+          child: SlideTransition(
+            position: Tween<Offset>(begin: const Offset(1, 0), end: Offset.zero)
+                .animate(CurvedAnimation(parent: anim, curve: Curves.easeOut)),
+            child: Material(
+              color: Colors.white,
+              child: SizedBox(
+                // 右半屏、占满高度
+                width: (sw / 2).clamp(260.0, 520.0).toDouble(),
+                height: double.infinity,
+                child: SafeArea(
+                  child: ValueListenableBuilder<String>(
+                    valueListenable: dir,
+                    builder: (_, curDir, __) => ValueListenableBuilder<bool>(
+                      valueListenable: loading,
+                      builder: (_, busy, ___) => ValueListenableBuilder<int>(
+                        valueListenable: tick,
+                        builder: (_, ___, ____) => FutureBuilder<List<DavEntry>>(
+                          future: loadEntries(curDir),
+                          builder: (ctx2, snap) {
+                            final items = snap.data ?? const <DavEntry>[];
+                            final dirs = items.where((e) => e.isDir).toList()
+                              ..sort((a, b) => a.name.compareTo(b.name));
+                            final vids = items
+                                .where((e) => !e.isDir && isMediaPlayable(e.name))
+                                .toList()
+                              ..sort((a, b) => a.name.compareTo(b.name));
+                            return Column(
+                              children: [
+                                // 顶栏：返回上级 + 当前目录
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                                  decoration: BoxDecoration(
+                                    color: Theme.of(ctx2).colorScheme.primaryContainer,
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      IconButton(
+                                        tooltip: '返回上级目录',
+                                        icon: const Icon(Icons.arrow_upward),
+                                        onPressed: () {
+                                          final parent = parentOf(curDir);
+                                          if (parent != curDir) dir.value = parent;
+                                        },
+                                      ),
+                                      Expanded(
+                                        child: Text(
+                                          curDir.isEmpty ? '/' : curDir,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                              fontSize: 13.5, fontWeight: FontWeight.w600),
+                                        ),
+                                      ),
+                                      IconButton(
+                                        tooltip: '关闭',
+                                        icon: const Icon(Icons.close),
+                                        onPressed: () => Navigator.pop(ctx),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                if (busy || snap.connectionState == ConnectionState.waiting)
+                                  const LinearProgressIndicator(minHeight: 2),
+                                Expanded(
+                                  child: ListView.builder(
+                                    itemCount: dirs.length + vids.length,
+                                    itemBuilder: (ctx3, i) {
+                                      if (i < dirs.length) {
+                                        final d = dirs[i];
+                                        return ListTile(
+                                          dense: true,
+                                          leading: leadingFor(d),
+                                          title: Text(d.name,
+                                              maxLines: 1, overflow: TextOverflow.ellipsis),
+                                          onTap: () => dir.value = d.path,
+                                        );
+                                      }
+                                      final v = vids[i - dirs.length];
+                                      return ListTile(
+                                        dense: true,
+                                        leading: leadingFor(v),
+                                        title: Text(v.name,
+                                            maxLines: 1, overflow: TextOverflow.ellipsis),
+                                        subtitle: Text(v.path.replaceFirst('media/', ''),
+                                            maxLines: 1,
+                                            style: const TextStyle(fontSize: 11)),
+                                        selected: v.path == _current.path,
+                                        onTap: () async {
+                                          // 用这个目录的所有视频重组播放列表，从点中的开始播
+                                          final siblings = vids
+                                              .map((e) => MediaItem(
+                                                  path: e.path,
+                                                  isVideo: true,
+                                                  size: e.size,
+                                                  modified: e.modified))
+                                              .toList();
+                                          final at = siblings.indexWhere((e) => e.path == v.path);
+                                          if (!mounted) return;
+                                          Navigator.pop(ctx);
+                                          setState(() {
+                                            _playlist = siblings.isNotEmpty
+                                                ? siblings
+                                                : [MediaItem(path: v.path, isVideo: true)];
+                                            _index = at < 0 ? 0 : at;
+                                          });
+                                          await _open(_index);
+                                        },
+                                      );
+                                    },
+                                  ),
+                                ),
+                              ],
+                            );
+                          },
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
             ),
           ),
-        ),
-      ),
+        );
+      },
     );
+    if (mounted) _scheduleHide();
   }
 
   // ------------------------------------------------------------ UI
@@ -1064,7 +1191,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(_current.name, style: const TextStyle(color: Colors.white, fontSize: 14), maxLines: 1, overflow: TextOverflow.ellipsis),
-                      Text('${_index + 1}/${widget.playlist.length} · ${parentOf(_current.path).replaceFirst('media/', '')}',
+                      Text('${_index + 1}/${_playlist.length} · ${parentOf(_current.path).replaceFirst('media/', '')}',
                           style: const TextStyle(color: Colors.white60, fontSize: 11)),
                     ],
                   ),
@@ -1155,7 +1282,8 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
                         _barButton(
                           width: bw,
                           tooltip: '播放速度',
-                          onTap: _showSpeedSheet,
+                          onTap: () {},
+                          onTapAt: _showSpeedSheetAt,
                           child: Text(
                             '${_rate.toStringAsFixed(_rate == _rate.roundToDouble() ? 1 : 2)}×',
                             style: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w600),
@@ -1164,7 +1292,8 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
                         _barButton(
                           width: bw,
                           tooltip: '播放模式：${playModeName(_playMode)}',
-                          onTap: _showPlayModeSheet,
+                          onTap: () {},
+                          onTapAt: _showPlayModeSheetAt,
                           child: Icon(
                             playModeIcon(_playMode),
                             // 不是默认顺序播放时点亮一下，扫一眼就知道现在什么模式
@@ -1199,10 +1328,15 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
                         ),
                         _barButton(
                           width: bw,
-                          tooltip: _fullscreen ? '退出全屏' : '全屏',
+                          // v2.4.1：三态提示与图标
+                          tooltip: ['默认（跟随方向）', '全屏（横屏）', '竖屏'][_screenMode],
                           onTap: _toggleFullscreen,
                           child: Icon(
-                            _fullscreen ? Icons.fullscreen_exit : Icons.fullscreen,
+                            [
+                              Icons.fullscreen,
+                              Icons.screen_rotation,
+                              Icons.stay_current_portrait,
+                            ][_screenMode],
                             color: Colors.white,
                             size: 24,
                           ),
@@ -1235,16 +1369,25 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
     required String tooltip,
     required VoidCallback onTap,
     required Widget child,
+    void Function(Offset)? onTapAt,
   }) =>
       Tooltip(
         message: tooltip,
-        child: InkWell(
-          onTap: onTap,
-          borderRadius: BorderRadius.circular(width / 2),
-          child: SizedBox(
-            width: width,
-            height: 42,
-            child: Center(child: child),
+        child: Builder(
+          builder: (btnCtx) => InkWell(
+            onTap: onTapAt != null
+                ? () {
+                    final box = btnCtx.findRenderObject() as RenderBox?;
+                    final at = box?.localToGlobal(Offset.zero) ?? Offset.zero;
+                    onTapAt(Offset(at.dx + width / 2, at.dy + 42));
+                  }
+                : onTap,
+            borderRadius: BorderRadius.circular(width / 2),
+            child: SizedBox(
+              width: width,
+              height: 42,
+              child: Center(child: child),
+            ),
           ),
         ),
       );

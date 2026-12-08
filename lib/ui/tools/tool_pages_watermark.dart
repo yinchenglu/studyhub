@@ -1815,12 +1815,7 @@ class _WatermarkCameraPageState extends State<WatermarkCameraPage>
               _locate,
               busy: _locating,
             ),
-            const SizedBox(height: 10),
-            _roundIcon(
-              _landscape ? Icons.stay_current_portrait : Icons.stay_current_landscape,
-              _landscape ? '水印回到竖屏位置' : '水印改成横屏位置',
-              _toggleLandscape,
-            ),
+            // v2.4.1（用户：「去掉横屏按钮」）：横屏摆法入口移除。
             const SizedBox(height: 10),
             _roundIcon(Icons.cameraswitch_outlined, '前后镜头', _flip),
           ],
@@ -1875,7 +1870,11 @@ class _WatermarkCameraPageState extends State<WatermarkCameraPage>
           top: false,
           child: Padding(
             padding: const EdgeInsets.fromLTRB(24, 22, 24, 10),
-            child: Row(
+            // v2.4.1（用户：「横屏时本地照片、水印跑到边上，往中间去一些」）：
+            // 限宽居中，横屏宽屏时三键不再被甩到屏幕两端。
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 420),
+              child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               crossAxisAlignment: CrossAxisAlignment.center,
               children: [
@@ -1916,6 +1915,7 @@ class _WatermarkCameraPageState extends State<WatermarkCameraPage>
                   }),
                 ),
               ],
+            ),
             ),
           ),
         ),

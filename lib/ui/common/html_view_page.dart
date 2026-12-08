@@ -46,6 +46,12 @@ class HtmlViewPage extends StatefulWidget {
   /// 出错时给的额外提示（不同场景提示不同）
   final String? errorHint;
 
+  /// v2.4.1：笔记里打开的 html 才传这几个 —— 补「导出 / 分享」「删除」。
+  /// 服务器工具模式下都不传，AppBar 就只有刷新按钮（保持原样）。
+  final Future<void> Function()? onExport;
+  /// 返回 true 表示删除成功，页面会自行 pop 返回上一页。
+  final Future<bool> Function()? onDelete;
+
   const HtmlViewPage({
     super.key,
     required this.title,
@@ -54,6 +60,8 @@ class HtmlViewPage extends StatefulWidget {
     this.baseUrl,
     this.headers = const {},
     this.errorHint,
+    this.onExport,
+    this.onDelete,
   }) : assert(html != null || url != null, 'html 和 url 至少要给一个');
 
   @override
@@ -169,6 +177,34 @@ class _HtmlViewPageState extends State<HtmlViewPage> {
             },
             icon: const Icon(Icons.refresh),
           ),
+          // v2.4.1（用户：「笔记里打开的 html 没有导出/分享、删除按钮」）：
+          // 笔记模式传入了 onExport/onDelete 才显示 ⋮ 菜单。
+          if (widget.onExport != null || widget.onDelete != null)
+            PopupMenuButton<String>(
+              tooltip: '更多',
+              onSelected: (v) async {
+                if (v == 'export') {
+                  await widget.onExport?.call();
+                } else if (v == 'delete') {
+                  final ok = await widget.onDelete?.call() ?? false;
+                  if (ok && mounted) Navigator.of(context).pop();
+                }
+              },
+              itemBuilder: (_) => [
+                if (widget.onExport != null)
+                  const PopupMenuItem(
+                    value: 'export',
+                    leading: Icon(Icons.ios_share),
+                    child: Text('导出 / 分享'),
+                  ),
+                if (widget.onDelete != null)
+                  const PopupMenuItem(
+                    value: 'delete',
+                    leading: Icon(Icons.delete_outline),
+                    child: Text('删除笔记'),
+                  ),
+              ],
+            ),
         ],
         bottom: _loading
             ? PreferredSize(

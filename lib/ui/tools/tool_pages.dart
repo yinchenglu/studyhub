@@ -2979,13 +2979,14 @@ class LedMarqueePage extends StatefulWidget {
 }
 
 class _LedMarqueePageState extends State<LedMarqueePage> with SingleTickerProviderStateMixin {
-  final _text = TextEditingController(text: '学聚 · 考试加油！');
+  // v2.4.1（用户：「默认横屏、字号最大、速度10s、红色、默认文字…」）
+  final _text = TextEditingController(text: '办公场所，禁止吸烟！');
   late AnimationController _anim;
   bool _scroll = true;
   bool _mirror = false;
   bool _full = true;
-  double _speed = 12; // 秒 / 圈
-  double _fontSize = 88;
+  double _speed = 10; // 秒 / 圈（默认 10s）
+  double _fontSize = 200; // 字号最大（滑块 max=200）
   int _colorIndex = 0;
   bool _invert = false;
   double _textWidth = 400;
@@ -3011,6 +3012,11 @@ class _LedMarqueePageState extends State<LedMarqueePage> with SingleTickerProvid
     super.initState();
     _anim = AnimationController(vsync: this, duration: Duration(seconds: _speed.round()))
       ..repeat();
+    // v2.4.1：默认横屏
+    SystemChrome.setPreferredOrientations([
+      DeviceOrientation.landscapeLeft,
+      DeviceOrientation.landscapeRight,
+    ]);
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
     keepScreenOn(true);
   }
@@ -3065,15 +3071,15 @@ class _LedMarqueePageState extends State<LedMarqueePage> with SingleTickerProvid
                     child: LayoutBuilder(
                       builder: (ctx, c) {
                         _measure(c.maxWidth);
-                        return ClipRect(
-                          child: _scroll
-                              ? _marquee(color)
-                              : Center(
-                                  child: Transform.scale(
-                                    scaleX: _mirror ? -1 : 1,
-                                    child: _static(color),
-                                  ),
-                                ),
+                        // v2.4.1：镜像放到显示区**外层**，滚动/静止都生效
+                        // （原来只包静止分支，滚动后镜像开关形同虚设）
+                        return Transform.scale(
+                          scaleX: _mirror ? -1 : 1,
+                          child: ClipRect(
+                            child: _scroll
+                                ? _marquee(color)
+                                : Center(child: _static(color)),
+                          ),
                         );
                       },
                     ),
@@ -3082,8 +3088,10 @@ class _LedMarqueePageState extends State<LedMarqueePage> with SingleTickerProvid
 
                 // ---------- 控制区（收起全屏后可调）----------
                 if (!_full)
+                  // v2.4.1（用户：「设置界面改成半透明」）
                   Container(
-                    color: _invert ? Colors.white : const Color(0xFF141414),
+                    color: (_invert ? Colors.white : const Color(0xFF141414))
+                        .withValues(alpha: 0.72),
                     padding: const EdgeInsets.fromLTRB(14, 10, 14, 14),
                     child: Column(
                       children: [
@@ -3242,16 +3250,23 @@ class _LedMarqueePageState extends State<LedMarqueePage> with SingleTickerProvid
     );
   }
 
+  /// v2.4.1（用户：「点静止后文字会分两行，改成还是一行只是静止不动」）：
+  /// 用 FittedBox + maxLines:1 强制单行，字太长就整体缩小而不是折行。
   Widget _static(Color color) => Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16),
-        child: Text(
-          _text.text,
-          textAlign: TextAlign.center,
-          style: TextStyle(
-            fontSize: _fontSize,
-            fontWeight: FontWeight.w700,
-            color: _invert ? Colors.black : color,
-            letterSpacing: 2,
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text(
+            _text.text,
+            textAlign: TextAlign.center,
+            maxLines: 1,
+            softWrap: false,
+            style: TextStyle(
+              fontSize: _fontSize,
+              fontWeight: FontWeight.w700,
+              color: _invert ? Colors.black : color,
+              letterSpacing: 2,
+            ),
           ),
         ),
       );

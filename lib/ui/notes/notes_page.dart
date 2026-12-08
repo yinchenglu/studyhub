@@ -990,6 +990,40 @@ class NotesPageState extends ConsumerState<NotesPage> {
         headers: repo.authHeaders,
         errorHint: '页面里的图片 / 样式需要服务器允许免鉴权访问才能显示，'
             '正文不受影响。',
+        // v2.4.1：补上「导出 / 分享」「删除」（和 md 阅读页一致）
+        onExport: () => showNoteExportSheet(context, [e]),
+        onDelete: () async {
+          final ok = await showDialog<bool>(
+            context: context,
+            builder: (_) => AlertDialog(
+              title: const Text('删除这篇笔记？'),
+              content: const Text('服务器上的文件会被删除，无法恢复。'),
+              actions: [
+                TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('取消')),
+                FilledButton(
+                  style: FilledButton.styleFrom(
+                      backgroundColor: Theme.of(context).colorScheme.error),
+                  onPressed: () => Navigator.pop(context, true),
+                  child: const Text('删除'),
+                ),
+              ],
+            ),
+          );
+          if (ok != true) return false;
+          final repo = ref.read(noteRepoProvider);
+          if (repo == null) return false;
+          try {
+            await repo.deleteEntry(e.path);
+            await AppDb.instance.removeFavoritesUnder(e.path);
+            ref.invalidate(favoriteProvider);
+            ref.invalidate(isFavoriteProvider);
+            await _load();
+            return true;
+          } catch (err) {
+            if (mounted) _toast('删除失败：$err');
+            return false;
+          }
+        },
       ),
     ));
   }

@@ -13,6 +13,7 @@ import 'tool_pages_advcalc.dart';
 import 'tool_pages_calc.dart';
 import 'tool_pages_compass.dart';
 import 'tool_pages_convert.dart';
+import 'tool_pages_crosshair.dart';
 import 'tool_pages_ext.dart';
 import 'tool_pages_id.dart';
 import 'tool_pages_mockloc.dart';
@@ -81,6 +82,8 @@ class ToolsPage extends ConsumerStatefulWidget {
       _ToolDef('时间戳转', Icons.access_time, Color(0xFF534AB7)),
       _ToolDef('提词工具', Icons.vertical_align_bottom, Color(0xFF27500A)),
       _ToolDef('LED屏幕', Icons.brightness_high, Color(0xFFEF9F27)),
+      // v2.4.1 新增：屏幕坐标（悬浮十字，用户点名放翻译查词前面）
+      _ToolDef('屏幕坐标', Icons.center_focus_strong, Color(0xFFD4537E)),
       // v1.4.0 新增：多词典在线翻译（要联网）
       _ToolDef('翻译查词', Icons.translate, Color(0xFF185FA5), online: true),
     ]),
@@ -297,9 +300,8 @@ class _ToolsPageState extends ConsumerState<ToolsPage> {
                 const SizedBox(width: 9),
                 Expanded(
                   child: Text(
-                    '卡片描红边的是需要联网的工具，没描红边的都能离线用。\n'
-                    '上面两个按钮需要连上你的 WebDAV 服务器：'
-                    '「下载站」读 /${AppDirs.download}，「小工具」读 /${AppDirs.tools}。',
+                    // v2.4.1（用户：「只留描红边那句，其他删除」）
+                    '描红边的卡片是需要联网的工具，其他的可离线使用。',
                     style: TextStyle(fontSize: 11.5, height: 1.7, color: scheme.onSurfaceVariant),
                   ),
                 ),
@@ -452,6 +454,8 @@ Widget toolPageOf(String name) {
       return const ExpressQueryPage();
     case '消杀计算':
       return const DisinfectCalcPage();
+    case '屏幕坐标':
+      return const ScreenCrosshairPage();
     case '翻译查词':
       return const TranslatePage();
     // ---- v1.5.0 ----

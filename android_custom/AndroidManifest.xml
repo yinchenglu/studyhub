@@ -105,6 +105,9 @@
     <!-- 下载完成提醒（可选） -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <!-- 屏幕坐标工具：悬浮十字（用户手动授权，属特殊权限） -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+
     <!--
       把下载的文件存到自定义目录（例如系统「下载」目录）。
       Android 11+ 需要「所有文件访问权限」；Android 10 及以下走上面已有的读写存储权限。

@@ -45,6 +45,14 @@ import android.telephony.SubscriptionManager
 import android.util.DisplayMetrics
 import android.util.Size
 import android.view.Surface
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.PixelFormat
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.WindowManager
 import java.io.File
 import java.io.FileOutputStream
 import io.flutter.embedding.android.FlutterActivity
@@ -150,6 +158,14 @@ class MainActivity : FlutterActivity() {
      */
     private var pendingPick: MethodChannel.Result? = null
 
+    // ---- 屏幕坐标悬浮十字（v2.4.1）----
+    private var crosshairLineView: CrosshairLineView? = null
+    private var crosshairHandleView: CrosshairHandleView? = null
+    private var crosshairWm: WindowManager? = null
+    private var crosshairSink: EventChannel.EventSink? = null
+    private var crossX = 0
+    private var crossY = 0
+
     private val locationListener = object : LocationListener {
         override fun onLocationChanged(location: Location) {
             emitLocation(location)
@@ -210,6 +226,66 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+
+        // ---- 屏幕坐标悬浮十字（v2.4.1）----
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CROSSHAIR_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "hasPermission" -> result.success(Settings.canDrawOverlays(this))
+                    "requestPermission" -> {
+                        if (!Settings.canDrawOverlays(this)) {
+                            try {
+                                val intent = Intent(
+                                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                    android.net.Uri.parse("package:$packageName")
+                                )
+                                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                startActivity(intent)
+                            } catch (_: Throwable) {
+                            }
+                        }
+                        result.success(null)
+                    }
+                    "start" -> result.success(startCrosshair())
+                    "stop" -> {
+                        stopCrosshair()
+                        result.success(null)
+                    }
+                    "recenter" -> {
+                        val dm = resources.displayMetrics
+                        crossX = dm.widthPixels / 2
+                        crossY = dm.heightPixels / 2
+                        crosshairLineView?.update(crossX, crossY)
+                        crosshairHandleView?.let { h ->
+                            val hs = h.width
+                            val lp = h.layoutParams as WindowManager.LayoutParams
+                            lp.x = crossX - hs / 2
+                            lp.y = crossY - hs / 2
+                            try {
+                                (getSystemService(Context.WINDOW_SERVICE) as WindowManager)
+                                    .updateViewLayout(h, lp)
+                            } catch (_: Throwable) {
+                            }
+                        }
+                        crosshairSink?.success(mapOf("x" to crossX, "y" to crossY))
+                        result.success(null)
+                    }
+                    "getPosition" -> result.success(
+                        mapOf("x" to crossX, "y" to crossY)
+                    )
+                    else -> result.notImplemented()
+                }
+            }
+        EventChannel(flutterEngine.dartExecutor.binaryMessenger, CROSSHAIR_EVENTS)
+            .setStreamHandler(object : EventChannel.StreamHandler {
+                override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                    crosshairSink = events
+                }
+
+                override fun onCancel(arguments: Any?) {
+                    crosshairSink = null
+                }
+            })
 
         // ---- 定位（指南针用）：持续推送 ----
         EventChannel(flutterEngine.dartExecutor.binaryMessenger, LOCATION_CHANNEL)
@@ -2331,6 +2407,254 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    // ================================================================ 屏幕坐标悬浮十字（v2.4.1）
+    //
+    // 仿 FastStone Capture 的「屏幕十字」：横贯全屏的横线 + 竖线，交叉点即坐标。
+    // 系统级悬浮窗（TYPE_APPLICATION_OVERLAY），切到别的 App 仍在最上层。
+    //
+    // 关键设计 —— 两个 View，互不干扰：
+    //   * 画线层（CrosshairLineView）：全屏、透明、FLAG_NOT_TOUCHABLE —— 只画线，
+    //     所有触摸都穿透给下面的 App，用户照样正常操作其它 App。
+    //   * 手柄层（CrosshairHandleView）：只有一个小圆钮，落在交叉点上，可拖动；
+    //     拖动时更新交叉点坐标；长按/点右上角区域退出。手柄自带「×」退出按钮，
+    //     这就是用户要的「固定退出方法」——任何时候都能关掉。
+
+    private fun crosshairType(): Int =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        else
+            @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE
+
+    private fun startCrosshair(): Boolean {
+        if (!Settings.canDrawOverlays(this)) return false
+        if (crosshairLineView != null) return true
+        return try {
+            val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+            val dm = resources.displayMetrics
+            if (crossX == 0 || crossY == 0) {
+                crossX = dm.widthPixels / 2
+                crossY = dm.heightPixels / 2
+            }
+
+            // 1) 画线层：全屏、触摸穿透
+            val lineView = CrosshairLineView(this)
+            val lineLp = WindowManager.LayoutParams(
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.MATCH_PARENT,
+                crosshairType(),
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT
+            ).apply {
+                gravity = Gravity.TOP or Gravity.START
+                x = 0
+                y = 0
+            }
+            wm.addView(lineView, lineLp)
+
+            // 2) 手柄层：小圆钮，可拖动，带退出
+            val handle = CrosshairHandleView(this)
+            handle.onMove = { x, y ->
+                crossX = x
+                crossY = y
+                lineView.update(x, y)
+                crosshairSink?.success(mapOf("x" to x, "y" to y))
+            }
+            handle.onExit = { stopCrosshair() }
+            val hs = 132 // 手柄尺寸(px)
+            val handleLp = WindowManager.LayoutParams(
+                hs, hs, crosshairType(),
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT
+            ).apply {
+                gravity = Gravity.TOP or Gravity.START
+                // 让手柄中心对准交叉点
+                x = crossX - hs / 2
+                y = crossY - hs / 2
+            }
+            handle.setCenter(crossX, crossY, hs)
+            wm.addView(handle, handleLp)
+
+            crosshairLineView = lineView
+            crosshairHandleView = handle
+            crosshairWm = wm
+            crosshairSink?.success(mapOf("x" to crossX, "y" to crossY))
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun stopCrosshair() {
+        try {
+            crosshairHandleView?.let { crosshairWm?.removeView(it) }
+            crosshairLineView?.let { crosshairWm?.removeView(it) }
+        } catch (_: Throwable) {
+        }
+        crosshairLineView = null
+        crosshairHandleView = null
+        crosshairWm = null
+        crosshairSink?.success(mapOf("stopped" to true))
+    }
+
+    /// 画线层：全屏透明，只画贯穿全屏的红线 + 交叉点坐标框。触摸被穿透。
+    private class CrosshairLineView(context: Context) : View(context) {
+        private var px = 0f
+        private var py = 0f
+        private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.RED
+            strokeWidth = 2f
+        }
+        private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.RED
+            style = Paint.Style.FILL
+        }
+        private val boxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(210, 0, 0, 0)
+            style = Paint.Style.FILL
+        }
+        private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = 32f
+        }
+
+        fun update(x: Int, y: Int) {
+            px = x.toFloat()
+            py = y.toFloat()
+            invalidate()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val w = width.toFloat()
+            val h = height.toFloat()
+            canvas.drawLine(0f, py, w, py, linePaint)
+            canvas.drawLine(px, 0f, px, h, linePaint)
+            canvas.drawCircle(px, py, 6f, dotPaint)
+
+            val label = "X: ${px.toInt()} , Y: ${py.toInt()}"
+            val tw = textPaint.measureText(label)
+            val bw = tw + 28f
+            val bh = 56f
+            var bx = px + 16f
+            var by = py + 16f
+            if (bx + bw > w) bx = px - bw - 16f
+            if (by + bh > h) by = py - bh - 16f
+            if (bx < 0f) bx = 0f
+            if (by < 0f) by = 0f
+            canvas.drawRect(bx, by, bx + bw, by + bh, boxPaint)
+            val fm = textPaint.fontMetrics
+            val baseline = by + bh / 2f + (fm.descent - fm.ascent) / 2f - fm.descent
+            canvas.drawText(label, bx + 14f, baseline, textPaint)
+        }
+    }
+
+    /// 手柄层：小圆钮 + 右上角「×」退出圆钮。只有这一小块接收触摸，
+    /// 其余屏幕区域全部穿透给其它 App。
+    private class CrosshairHandleView(context: Context) : View(context) {
+        var onMove: ((Int, Int) -> Unit)? = null
+        var onExit: (() -> Unit)? = null
+        private var centerX = 0f // 视图内坐标
+        private var centerY = 0f
+        private var viewSize = 132f
+        private var downX = 0f
+        private var downY = 0f
+        private var startLeft = 0
+        private var startTop = 0
+        private var dragging = false
+
+        private val knobPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(200, 220, 40, 40)
+            style = Paint.Style.FILL
+        }
+        private val exitPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(235, 30, 30, 30)
+            style = Paint.Style.FILL
+        }
+        private val crossPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            strokeWidth = 4f
+            strokeCap = Paint.Cap.ROUND
+        }
+        private val exitTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = 40f
+            textAlign = Paint.Align.CENTER
+        }
+
+        /// 让手柄圆心对准屏幕坐标 (cx, cy)（视图内部坐标 = 屏幕 - 视图左上角）
+        fun setCenter(cx: Int, cy: Int, size: Int) {
+            viewSize = size.toFloat()
+            centerX = size / 2f
+            centerY = size / 2f
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            // 主圆钮（圆心在视图中心）
+            canvas.drawCircle(centerX, centerY, 26f, knobPaint)
+            // 圆钮里的十字准星
+            canvas.drawLine(centerX - 12f, centerY, centerX + 12f, centerY, crossPaint)
+            canvas.drawLine(centerX, centerY - 12f, centerX, centerY + 12f, crossPaint)
+            // 右上角退出圆钮
+            val ex = viewSize - 20f
+            val ey = 20f
+            canvas.drawCircle(ex, ey, 18f, exitPaint)
+            val fm = exitTextPaint.fontMetrics
+            val base = ey + (fm.descent - fm.ascent) / 2f - fm.descent
+            canvas.drawText("×", ex, base, exitTextPaint)
+        }
+
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            val x = event.x
+            val y = event.y
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    // 退出按钮区域
+                    val ex = viewSize - 20f
+                    val ey = 20f
+                    val dx = x - ex
+                    val dy = y - ey
+                    if (dx * dx + dy * dy <= 26f * 26f) {
+                        onExit?.invoke()
+                        return true
+                    }
+                    downX = x
+                    downY = y
+                    // 用 Window 当前位置（layout params）
+                    val lp = layoutParams as WindowManager.LayoutParams
+                    startLeft = lp.x
+                    startTop = lp.y
+                    dragging = true
+                    return true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (!dragging) return false
+                    val lp = layoutParams as WindowManager.LayoutParams
+                    lp.x = (startLeft + (x - downX)).toInt()
+                    lp.y = (startTop + (y - downY)).toInt()
+                    try {
+                        (context.getSystemService(Context.WINDOW_SERVICE) as WindowManager)
+                            .updateViewLayout(this, lp)
+                    } catch (_: Throwable) {
+                    }
+                    // 交叉点 = 手柄圆心在屏幕上的位置 = lp.x + centerX
+                    val cx = lp.x + centerX.toInt()
+                    val cy = lp.y + centerY.toInt()
+                    onMove?.invoke(cx, cy)
+                    return true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    dragging = false
+                    return true
+                }
+            }
+            return super.onTouchEvent(event)
+        }
+    }
+
     companion object {
         private const val CHANNEL = "studyhub/display"
         private const val LOCATION_CHANNEL = "studyhub/location"
@@ -2343,6 +2667,8 @@ class MainActivity : FlutterActivity() {
         private const val CALLLOG_CHANNEL = "studyhub/calllog"
         private const val CAMERA_CHANNEL = "studyhub/camera"
         private const val PREFS_CHANNEL = "studyhub/prefs"
+        private const val CROSSHAIR_CHANNEL = "studyhub/crosshair"
+        private const val CROSSHAIR_EVENTS = "studyhub/crosshair/events"
         private const val MOCKLOC_PERM_CODE = 5201
         private const val CALLLOG_PERM_CODE = 5202
         private const val REQ_PICK_FILES = 5301

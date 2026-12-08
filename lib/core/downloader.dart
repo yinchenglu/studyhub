@@ -103,8 +103,11 @@ class Downloader {
       }
     }
 
-    // 2. 进度
+    // 2. 进度（v2.4.1：加「后台下载」「取消」两个按钮）
     final progress = ValueNotifier<({int received, int total})>((received: 0, total: 0));
+    final cancelToken = CancelToken();
+    var cancelled = false;
+    var dialogClosed = false;
     unawaited(showDialog<void>(
       context: context,
       barrierDismissible: false,
@@ -133,20 +136,53 @@ class Downloader {
               );
             },
           ),
+          actions: [
+            // 取消：中断下载
+            TextButton(
+              onPressed: () {
+                cancelled = true;
+                cancelToken.cancel('用户取消');
+                _popDialog(context);
+                dialogClosed = true;
+              },
+              child: const Text('取消'),
+            ),
+            // 后台下载：关掉界面，下载继续
+            TextButton(
+              onPressed: () {
+                _popDialog(context);
+                dialogClosed = true;
+                messenger.showSnackBar(
+                    const SnackBar(content: Text('已转到后台下载，完成后会提示')));
+              },
+              child: const Text('后台下载'),
+            ),
+          ],
         ),
       ),
     ));
 
     try {
-      final f = await toDownloadDir(url, fileName, headers: headers, onProgress: (a, b) {
-        progress.value = (received: a, total: b);
-      });
-      _popDialog(context);
+      final f = await toDownloadDir(
+        url,
+        fileName,
+        headers: headers,
+        cancelToken: cancelToken,
+        onProgress: (a, b) {
+          progress.value = (received: a, total: b);
+        },
+      );
+      if (!dialogClosed) _popDialog(context);
+      if (cancelled) return null;
       messenger.showSnackBar(SnackBar(content: Text('已保存到 ${f.path}')));
       return f;
     } catch (e) {
-      _popDialog(context);
-      messenger.showSnackBar(SnackBar(content: Text('下载失败：$e')));
+      if (!dialogClosed) _popDialog(context);
+      if (cancelled) {
+        messenger.showSnackBar(const SnackBar(content: Text('下载已取消')));
+      } else {
+        messenger.showSnackBar(SnackBar(content: Text('下载失败：$e')));
+      }
       return null;
     } finally {
       progress.dispose();

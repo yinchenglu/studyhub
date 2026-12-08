@@ -350,7 +350,9 @@ class _CallLogToolPageState extends State<CallLogToolPage> {
           ),
         ],
       ),
-      body: ListView(
+      body: SafeArea(
+        bottom: true,
+        child: ListView(
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
         children: [
           // ---------- 权限 ----------
@@ -620,6 +622,7 @@ class _CallLogToolPageState extends State<CallLogToolPage> {
             style: TextStyle(fontSize: 11.5, height: 1.7, color: scheme.onSurfaceVariant),
           ),
         ],
+        ),
       ),
     );
   }
