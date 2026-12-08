@@ -234,7 +234,7 @@ class _ScreenCrosshairPageState extends State<ScreenCrosshairPage> {
               : FilledButton.icon(
                   onPressed: _start,
                   icon: const Icon(Icons.my_location),
-                  label: const Text(_startLabel),
+                  label: Text(_startLabel),
                 ),
           const SizedBox(height: 10),
           OutlinedButton.icon(

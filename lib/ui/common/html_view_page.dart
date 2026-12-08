@@ -194,14 +194,24 @@ class _HtmlViewPageState extends State<HtmlViewPage> {
                 if (widget.onExport != null)
                   const PopupMenuItem(
                     value: 'export',
-                    leading: Icon(Icons.ios_share),
-                    child: Text('导出 / 分享'),
+                    child: Row(
+                      children: [
+                        Icon(Icons.ios_share, size: 20),
+                        SizedBox(width: 8),
+                        Text('导出 / 分享'),
+                      ],
+                    ),
                   ),
                 if (widget.onDelete != null)
                   const PopupMenuItem(
                     value: 'delete',
-                    leading: Icon(Icons.delete_outline),
-                    child: Text('删除笔记'),
+                    child: Row(
+                      children: [
+                        Icon(Icons.delete_outline, size: 20),
+                        SizedBox(width: 8),
+                        Text('删除笔记'),
+                      ],
+                    ),
                   ),
               ],
             ),
